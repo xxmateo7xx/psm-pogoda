@@ -1,3 +1,4 @@
+import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -33,6 +34,22 @@ android {
     }
     buildFeatures {
         compose = true
+    }
+
+    val localProps = Properties().apply {
+        val file = rootProject.file("local.properties")
+        if (file.exists()) load(file.inputStream())
+    }
+    val openWeatherKey = localProps.getProperty("OPENWEATHER_API_KEY") ?: ""
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    defaultConfig {
+        // ... zostaw swoje existing linie (applicationId, minSdk itp.) ...
+        buildConfigField("String", "OPENWEATHER_API_KEY", "\"$openWeatherKey\"")
     }
 }
 

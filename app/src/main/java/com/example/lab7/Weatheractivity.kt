@@ -1,6 +1,7 @@
 package com.example.lab7
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
@@ -81,13 +82,21 @@ class WeatherActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsState()
 
             LaunchedEffect(uiState) {
-                if (uiState is WeatherUiState.Error) {
-                    val errorMsg = (uiState as WeatherUiState.Error).message
-                    val resultIntent = Intent().apply {
-                        putExtra(EXTRA_ERROR_MESSAGE, errorMsg)
+                when (val state = uiState) {
+                    is WeatherUiState.Success -> {
+                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putString(KEY_LAST_CITY, city.trim())
+                            .apply()
                     }
-                    setResult(Activity.RESULT_CANCELED, resultIntent)
-                    finish()
+                    is WeatherUiState.Error -> {
+                        val resultIntent = Intent().apply {
+                            putExtra(EXTRA_ERROR_MESSAGE, state.message)
+                        }
+                        setResult(Activity.RESULT_CANCELED, resultIntent)
+                        finish()
+                    }
+                    is WeatherUiState.Loading -> Unit
                 }
             }
 

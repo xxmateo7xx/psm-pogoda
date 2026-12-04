@@ -1,6 +1,7 @@
 package com.example.lab7
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -21,6 +22,8 @@ import com.example.lab7.ui.theme.Lab7Theme
 
 const val EXTRA_CITY = "com.example.lab7.EXTRA_CITY"
 const val EXTRA_ERROR_MESSAGE = "com.example.lab7.EXTRA_ERROR_MESSAGE"
+const val PREFS_NAME = "weather_prefs"
+const val KEY_LAST_CITY = "last_valid_city"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -39,7 +42,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun CityInputScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var city by rememberSaveable { mutableStateOf("") }
+    val prefs = remember {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var city by rememberSaveable {
+        mutableStateOf(prefs.getString(KEY_LAST_CITY, "") ?: "")
+    }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var isNavigating by remember { mutableStateOf(false) }
 

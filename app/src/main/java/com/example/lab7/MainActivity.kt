@@ -1,10 +1,13 @@
 package com.example.lab7
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,6 +20,7 @@ import androidx.compose.ui.unit.sp
 import com.example.lab7.ui.theme.Lab7Theme
 
 const val EXTRA_CITY = "com.example.lab7.EXTRA_CITY"
+const val EXTRA_ERROR_MESSAGE = "com.example.lab7.EXTRA_ERROR_MESSAGE"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,6 +40,24 @@ class MainActivity : ComponentActivity() {
 fun CityInputScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var city by rememberSaveable { mutableStateOf("") }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var isNavigating by remember { mutableStateOf(false) }
+
+    val weatherLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        isNavigating = false
+        if (result.resultCode == Activity.RESULT_CANCELED) {
+            val returnedError = result.data?.getStringExtra(EXTRA_ERROR_MESSAGE)
+            if (!returnedError.isNullOrBlank()) {
+                errorMessage = returnedError
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        isNavigating = false
+    }
 
     Column(
         modifier = modifier
@@ -51,20 +73,36 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
 
         OutlinedTextField(
             value = city,
-            onValueChange = { city = it },
+            onValueChange = {
+                city = it
+                errorMessage = null
+            },
             label = { Text("Nazwa miasta") },
+            isError = errorMessage != null,
+            supportingText = {
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage!!,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
 
         Button(
             onClick = {
-                val intent = Intent(context, WeatherActivity::class.java).apply {
-                    putExtra(EXTRA_CITY, city.trim())
+                if (!isNavigating && city.isNotBlank()) {
+                    isNavigating = true
+                    errorMessage = null
+                    val intent = Intent(context, WeatherActivity::class.java).apply {
+                        putExtra(EXTRA_CITY, city.trim())
+                    }
+                    weatherLauncher.launch(intent)
                 }
-                context.startActivity(intent)
             },
-            enabled = city.isNotBlank(),
+            enabled = city.isNotBlank() && !isNavigating,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)

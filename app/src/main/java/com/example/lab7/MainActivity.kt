@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lab7.ui.theme.Lab7Theme
 
 const val EXTRA_CITY = "com.example.lab7.EXTRA_CITY"
@@ -40,8 +41,30 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+fun OfflineBanner(modifier: Modifier = Modifier) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = "Brak dostępu do internetu — sprawdź połączenie sieciowe",
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            modifier = Modifier.padding(12.dp)
+        )
+    }
+}
+
+@Composable
 fun CityInputScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val networkMonitor = remember(context) { NetworkMonitor(context) }
+    val isOnline by networkMonitor.isOnlineFlow.collectAsStateWithLifecycle(
+        initialValue = networkMonitor.isCurrentlyValidatedOnline()
+    )
+
     val prefs = remember {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -73,6 +96,10 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (!isOnline) {
+            OfflineBanner()
+        }
+
         Text(
             text = "Pogoda",
             fontSize = 26.sp,
@@ -101,7 +128,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
 
         Button(
             onClick = {
-                if (!isNavigating && city.isNotBlank()) {
+                if (!isNavigating && city.isNotBlank() && isOnline) {
                     isNavigating = true
                     errorMessage = null
                     val intent = Intent(context, WeatherActivity::class.java).apply {
@@ -110,7 +137,7 @@ fun CityInputScreen(modifier: Modifier = Modifier) {
                     weatherLauncher.launch(intent)
                 }
             },
-            enabled = city.isNotBlank() && !isNavigating,
+            enabled = city.isNotBlank() && !isNavigating && isOnline,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)

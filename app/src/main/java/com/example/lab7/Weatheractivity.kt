@@ -1,6 +1,7 @@
 package com.example.lab7
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -21,8 +22,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -61,30 +62,64 @@ data class WeatherScreenUiState(
     val weather: WeatherData? = null,
     val isInitialLoading: Boolean = true,
     val isRefreshing: Boolean = false,
+    val isOnline: Boolean = true,
     val refreshErrorMessage: String? = null,
     val fatalReturnError: String? = null
 )
 
-class WeatherViewModel : ViewModel() {
-    private val _uiState = MutableStateFlow(WeatherScreenUiState())
+class WeatherViewModel(application: Application) : AndroidViewModel(application) {
+    private val networkMonitor = NetworkMonitor(application)
+    private val _uiState = MutableStateFlow(
+        WeatherScreenUiState(isOnline = networkMonitor.isCurrentlyValidatedOnline())
+    )
     val uiState: StateFlow<WeatherScreenUiState> = _uiState.asStateFlow()
 
     private var initialized = false
     private var autoRefreshJob: Job? = null
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
 
+    init {
+        viewModelScope.launch {
+            var previousOnline = _uiState.value.isOnline
+            networkMonitor.isOnlineFlow.collect { online ->
+                _uiState.update { it.copy(isOnline = online) }
+                if (!previousOnline && online) {
+                    val city = _uiState.value.cityQuery
+                    if (city.isNotBlank() && _uiState.value.weather != null && !_uiState.value.isRefreshing) {
+                        Log.d("Lab8_NET", "Odzyskano sieć -> automatyczne odświeżenie pogody")
+                        fetchWeather(city = city, reason = "NETWORK_RECOVERED", isInitialLoad = false)
+                    }
+                }
+                previousOnline = online
+            }
+        }
+    }
+
     fun initialize(city: String) {
         if (initialized) return
         initialized = true
 
         _uiState.update { it.copy(cityQuery = city) }
+        if (!_uiState.value.isOnline) {
+            _uiState.update {
+                it.copy(
+                    isInitialLoading = false,
+                    fatalReturnError = "Brak dostępu do internetu."
+                )
+            }
+            return
+        }
         fetchWeather(city = city, reason = "INITIAL", isInitialLoad = true)
     }
 
     fun refreshManually() {
-        val city = _uiState.value.cityQuery
-        if (city.isBlank() || _uiState.value.isRefreshing) return
-        fetchWeather(city = city, reason = "PULL_TO_REFRESH", isInitialLoad = false)
+        val state = _uiState.value
+        if (!state.isOnline) {
+            Log.d("Lab8_NET", "Gest odświeżania zablokowany — brak sieci")
+            return
+        }
+        if (state.cityQuery.isBlank() || state.isRefreshing) return
+        fetchWeather(city = state.cityQuery, reason = "PULL_TO_REFRESH", isInitialLoad = false)
     }
 
     fun startAutoRefresh() {
@@ -92,9 +127,11 @@ class WeatherViewModel : ViewModel() {
         autoRefreshJob = viewModelScope.launch {
             while (isActive) {
                 delay(5 * 60 * 1000L)
-                val city = _uiState.value.cityQuery
-                if (city.isNotBlank() && !_uiState.value.isRefreshing) {
-                    fetchWeather(city = city, reason = "AUTO_5_MIN", isInitialLoad = false)
+                val state = _uiState.value
+                if (state.isOnline && state.cityQuery.isNotBlank() && !state.isRefreshing) {
+                    fetchWeather(city = state.cityQuery, reason = "AUTO_5_MIN", isInitialLoad = false)
+                } else {
+                    Log.d("Lab8_NET", "Automatyczne odświeżanie wstrzymane (brak sieci)")
                 }
             }
         }
@@ -106,6 +143,8 @@ class WeatherViewModel : ViewModel() {
     }
 
     private fun fetchWeather(city: String, reason: String, isInitialLoad: Boolean) {
+        if (!_uiState.value.isOnline) return
+
         viewModelScope.launch {
             val requestTime = LocalTime.now().format(timeFormatter)
             Log.d("Lab8_HTTP", "[$requestTime] Start zapytania ($reason) dla: $city")
@@ -261,6 +300,10 @@ fun WeatherScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (!uiState.isOnline) {
+                OfflineBanner()
+            }
+
             when {
                 uiState.isInitialLoading && uiState.weather == null -> {
                     Box(

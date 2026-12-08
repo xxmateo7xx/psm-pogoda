@@ -20,19 +20,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.lab7.ui.theme.Lab7Theme
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONException
-import org.json.JSONObject
+import kotlinx.serialization.SerializationException
+import retrofit2.HttpException
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -42,7 +36,8 @@ data class WeatherData(
     val description: String,
     val feelsLike: Int,
     val humidity: Int,
-    val windSpeed: Double
+    val windSpeed: Double,
+    val iconCode: String
 )
 
 sealed interface WeatherUiState {
@@ -166,71 +161,48 @@ fun WeatherScreen(uiState: WeatherUiState, modifier: Modifier = Modifier) {
                     }
                 }
             }
-            is WeatherUiState.Error -> {
-            }
+            is WeatherUiState.Error -> Unit
         }
     }
 }
 
-private suspend fun fetchWeatherResult(city: String): WeatherUiState = withContext(Dispatchers.IO) {
-    var connection: HttpURLConnection? = null
-    try {
-        val encodedCity = URLEncoder.encode(city, StandardCharsets.UTF_8.name())
+private suspend fun fetchWeatherResult(city: String): WeatherUiState {
+    return try {
         val lang = Locale.getDefault().language
-        val apiKey = BuildConfig.OPENWEATHER_API_KEY
+        val dto = WeatherNetworkClient.api.getCurrentWeather(
+            city = city,
+            apiKey = BuildConfig.OPENWEATHER_API_KEY,
+            lang = lang
+        )
+        Log.d("Lab8_HTTP", "Retrofit success: $dto")
 
-        val urlString = "https://api.openweathermap.org/data/2.5/weather" +
-                "?q=$encodedCity&appid=$apiKey&units=metric&lang=$lang"
-
-        connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 5000
-            readTimeout = 5000
-        }
-
-        val code = connection.responseCode
-        val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-        val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        Log.d("Lab7_HTTP", "HTTP $code: $body")
-
-        when (code) {
-            in 200..299 -> {
-                val json = JSONObject(body)
-                val cityName = json.optString("name", city)
-                val main = json.getJSONObject("main")
-                val temp = main.getDouble("temp").roundToInt()
-                val feelsLike = main.getDouble("feels_like").roundToInt()
-                val humidity = main.getInt("humidity")
-
-                val weatherObj = json.getJSONArray("weather").getJSONObject(0)
-                val description = weatherObj.optString("description", "")
-                val windSpeed = json.optJSONObject("wind")?.optDouble("speed", 0.0) ?: 0.0
-
-                WeatherUiState.Success(
-                    WeatherData(
-                        cityName = cityName,
-                        temperature = temp,
-                        description = description,
-                        feelsLike = feelsLike,
-                        humidity = humidity,
-                        windSpeed = windSpeed
-                    )
-                )
-            }
+        val condition = dto.weather.firstOrNull()
+        WeatherUiState.Success(
+            WeatherData(
+                cityName = dto.name.ifBlank { city },
+                temperature = dto.main.temp.roundToInt(),
+                description = condition?.description.orEmpty(),
+                feelsLike = dto.main.feelsLike.roundToInt(),
+                humidity = dto.main.humidity,
+                windSpeed = dto.wind?.speed ?: 0.0,
+                iconCode = condition?.icon.orEmpty()
+            )
+        )
+    } catch (e: HttpException) {
+        Log.e("Lab8_HTTP", "HTTP ${e.code()}", e)
+        when (e.code()) {
             404 -> WeatherUiState.Error("Nie znaleziono miasta „$city”. Sprawdź pisownię.")
             401 -> WeatherUiState.Error("Błąd autoryzacji (nieprawidłowy klucz API).")
-            else -> WeatherUiState.Error("Błąd serwera (kod HTTP $code).")
+            else -> WeatherUiState.Error("Błąd serwera (kod HTTP ${e.code()}).")
         }
     } catch (e: IOException) {
-        Log.e("Lab7_HTTP", "Brak sieci lub timeout", e)
+        Log.e("Lab8_HTTP", "Brak sieci lub timeout", e)
         WeatherUiState.Error("Brak połączenia z internetem lub przekroczono limit czasu.")
-    } catch (e: JSONException) {
-        Log.e("Lab7_HTTP", "Nieoczekiwany format JSON", e)
+    } catch (e: SerializationException) {
+        Log.e("Lab8_HTTP", "Nieoczekiwany format JSON", e)
         WeatherUiState.Error("Otrzymano nieprawidłową odpowiedź z serwera.")
     } catch (e: Exception) {
-        Log.e("Lab7_HTTP", "Nieoczekiwany błąd", e)
+        Log.e("Lab8_HTTP", "Nieoczekiwany błąd", e)
         WeatherUiState.Error("Wystąpił nieoczekiwany błąd podczas pobierania danych.")
-    } finally {
-        connection?.disconnect()
     }
 }

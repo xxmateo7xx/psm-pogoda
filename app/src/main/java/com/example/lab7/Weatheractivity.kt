@@ -8,7 +8,6 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,11 +17,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.lab7.ui.theme.Lab7Theme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.SerializationException
 import retrofit2.HttpException
@@ -40,58 +42,129 @@ data class WeatherData(
     val iconCode: String
 )
 
-sealed interface WeatherUiState {
-    data object Loading : WeatherUiState
-    data class Success(val data: WeatherData) : WeatherUiState
-    data class Error(val message: String) : WeatherUiState
-}
+data class WeatherScreenUiState(
+    val cityQuery: String = "",
+    val weather: WeatherData? = null,
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null,
+    val fatalReturnError: String? = null
+)
 
 class WeatherViewModel : ViewModel() {
-    private val _uiState = MutableStateFlow<WeatherUiState>(WeatherUiState.Loading)
-    val uiState: StateFlow<WeatherUiState> = _uiState.asStateFlow()
+    private val _uiState = MutableStateFlow(WeatherScreenUiState())
+    val uiState: StateFlow<WeatherScreenUiState> = _uiState.asStateFlow()
 
-    private var requestStarted = false
+    private var initialized = false
 
-    fun loadWeatherOnce(city: String) {
-        if (requestStarted) return
-        requestStarted = true
+    fun initialize(city: String) {
+        if (initialized) return
+        initialized = true
 
+        _uiState.update { it.copy(cityQuery = city) }
+        fetchWeather(city = city, isInitialLoad = true)
+    }
+
+    private fun fetchWeather(city: String, isInitialLoad: Boolean) {
         viewModelScope.launch {
-            _uiState.value = WeatherUiState.Loading
-            _uiState.value = fetchWeatherResult(city)
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            try {
+                val lang = Locale.getDefault().language
+                val dto = WeatherNetworkClient.api.getCurrentWeather(
+                    city = city,
+                    apiKey = BuildConfig.OPENWEATHER_API_KEY,
+                    lang = lang
+                )
+                Log.d("Lab8_HTTP", "WeatherViewModel fetch success for '$city': $dto")
+
+                val condition = dto.weather.firstOrNull()
+                val weatherData = WeatherData(
+                    cityName = dto.name.ifBlank { city },
+                    temperature = dto.main.temp.roundToInt(),
+                    description = condition?.description.orEmpty(),
+                    feelsLike = dto.main.feelsLike.roundToInt(),
+                    humidity = dto.main.humidity,
+                    windSpeed = dto.wind?.speed ?: 0.0,
+                    iconCode = condition?.icon.orEmpty()
+                )
+
+                _uiState.update {
+                    it.copy(
+                        weather = weatherData,
+                        isLoading = false,
+                        errorMessage = null
+                    )
+                }
+            } catch (e: HttpException) {
+                Log.e("Lab8_HTTP", "HTTP ${e.code()}", e)
+                val msg = when (e.code()) {
+                    404 -> "Nie znaleziono miasta „$city”. Sprawdź pisownię."
+                    401 -> "Błąd autoryzacji (nieprawidłowy klucz API)."
+                    else -> "Błąd serwera (kod HTTP ${e.code()})."
+                }
+                handleError(msg, isInitialLoad)
+            } catch (e: IOException) {
+                Log.e("Lab8_HTTP", "Brak sieci lub timeout", e)
+                handleError("Brak połączenia z internetem lub przekroczono limit czasu.", isInitialLoad)
+            } catch (e: SerializationException) {
+                Log.e("Lab8_HTTP", "Nieoczekiwany format JSON", e)
+                handleError("Otrzymano nieprawidłową odpowiedź z serwera.", isInitialLoad)
+            } catch (e: Exception) {
+                Log.e("Lab8_HTTP", "Nieoczekiwany błąd", e)
+                handleError("Wystąpił nieoczekiwany błąd podczas pobierania danych.", isInitialLoad)
+            }
+        }
+    }
+
+    private fun handleError(message: String, isInitialLoad: Boolean) {
+        if (isInitialLoad && _uiState.value.weather == null) {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    fatalReturnError = message
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    errorMessage = message
+                )
+            }
         }
     }
 }
 
 class WeatherActivity : ComponentActivity() {
-    private val viewModel: WeatherViewModel by viewModels()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val city = intent?.getStringExtra(EXTRA_CITY).orEmpty()
 
-        viewModel.loadWeatherOnce(city)
-
         enableEdgeToEdge()
         setContent {
-            val uiState by viewModel.uiState.collectAsState()
+            val viewModel: WeatherViewModel = viewModel()
+            LaunchedEffect(city) {
+                viewModel.initialize(city)
+            }
 
-            LaunchedEffect(uiState) {
-                when (val state = uiState) {
-                    is WeatherUiState.Success -> {
-                        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                            .edit()
-                            .putString(KEY_LAST_CITY, city.trim())
-                            .apply()
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(uiState.weather) {
+                if (uiState.weather != null) {
+                    getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_LAST_CITY, city.trim())
+                        .apply()
+                }
+            }
+
+            LaunchedEffect(uiState.fatalReturnError) {
+                val returnError = uiState.fatalReturnError
+                if (returnError != null) {
+                    val resultIntent = Intent().apply {
+                        putExtra(EXTRA_ERROR_MESSAGE, returnError)
                     }
-                    is WeatherUiState.Error -> {
-                        val resultIntent = Intent().apply {
-                            putExtra(EXTRA_ERROR_MESSAGE, state.message)
-                        }
-                        setResult(Activity.RESULT_CANCELED, resultIntent)
-                        finish()
-                    }
-                    is WeatherUiState.Loading -> Unit
+                    setResult(Activity.RESULT_CANCELED, resultIntent)
+                    finish()
                 }
             }
 
@@ -108,15 +181,15 @@ class WeatherActivity : ComponentActivity() {
 }
 
 @Composable
-fun WeatherScreen(uiState: WeatherUiState, modifier: Modifier = Modifier) {
+fun WeatherScreen(uiState: WeatherScreenUiState, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxSize()
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        when (uiState) {
-            is WeatherUiState.Loading -> {
+        when {
+            uiState.isLoading && uiState.weather == null -> {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
@@ -130,8 +203,8 @@ fun WeatherScreen(uiState: WeatherUiState, modifier: Modifier = Modifier) {
                     }
                 }
             }
-            is WeatherUiState.Success -> {
-                val data = uiState.data
+            uiState.weather != null -> {
+                val data = uiState.weather
                 Text(
                     text = data.cityName,
                     fontSize = 28.sp,
@@ -161,48 +234,6 @@ fun WeatherScreen(uiState: WeatherUiState, modifier: Modifier = Modifier) {
                     }
                 }
             }
-            is WeatherUiState.Error -> Unit
         }
-    }
-}
-
-private suspend fun fetchWeatherResult(city: String): WeatherUiState {
-    return try {
-        val lang = Locale.getDefault().language
-        val dto = WeatherNetworkClient.api.getCurrentWeather(
-            city = city,
-            apiKey = BuildConfig.OPENWEATHER_API_KEY,
-            lang = lang
-        )
-        Log.d("Lab8_HTTP", "Retrofit success: $dto")
-
-        val condition = dto.weather.firstOrNull()
-        WeatherUiState.Success(
-            WeatherData(
-                cityName = dto.name.ifBlank { city },
-                temperature = dto.main.temp.roundToInt(),
-                description = condition?.description.orEmpty(),
-                feelsLike = dto.main.feelsLike.roundToInt(),
-                humidity = dto.main.humidity,
-                windSpeed = dto.wind?.speed ?: 0.0,
-                iconCode = condition?.icon.orEmpty()
-            )
-        )
-    } catch (e: HttpException) {
-        Log.e("Lab8_HTTP", "HTTP ${e.code()}", e)
-        when (e.code()) {
-            404 -> WeatherUiState.Error("Nie znaleziono miasta „$city”. Sprawdź pisownię.")
-            401 -> WeatherUiState.Error("Błąd autoryzacji (nieprawidłowy klucz API).")
-            else -> WeatherUiState.Error("Błąd serwera (kod HTTP ${e.code()}).")
-        }
-    } catch (e: IOException) {
-        Log.e("Lab8_HTTP", "Brak sieci lub timeout", e)
-        WeatherUiState.Error("Brak połączenia z internetem lub przekroczono limit czasu.")
-    } catch (e: SerializationException) {
-        Log.e("Lab8_HTTP", "Nieoczekiwany format JSON", e)
-        WeatherUiState.Error("Otrzymano nieprawidłową odpowiedź z serwera.")
-    } catch (e: Exception) {
-        Log.e("Lab8_HTTP", "Nieoczekiwany błąd", e)
-        WeatherUiState.Error("Wystąpił nieoczekiwany błąd podczas pobierania danych.")
     }
 }

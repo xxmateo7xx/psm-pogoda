@@ -16,6 +16,8 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.painter.ColorPainter
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -25,6 +27,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
 import com.example.lab7.ui.theme.Lab7Theme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -298,11 +301,28 @@ fun WeatherScreen(
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "${data.temperature}°C",
-                        fontSize = 48.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        if (data.iconCode.isNotBlank()) {
+                            AsyncImage(
+                                model = "https://openweathermap.org/img/wn/${data.iconCode}@2x.png",
+                                contentDescription = data.description.ifBlank { "Ikona warunków pogodowych" },
+                                placeholder = ColorPainter(MaterialTheme.colorScheme.surfaceVariant),
+                                error = ColorPainter(MaterialTheme.colorScheme.errorContainer),
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.size(72.dp)
+                            )
+                        }
+                        Text(
+                            text = "${data.temperature}°C",
+                            fontSize = 48.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
                     Text(
                         text = data.description.replaceFirstChar { it.uppercase() },
                         fontSize = 20.sp,
